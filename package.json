@@ -13,7 +13,8 @@
     "preview": "vite preview",
     "db:seed": "node server/seed.cjs",
     "db:sync-check": "node scripts/sync_check_update.cjs",
-    "atkt:check": "node scripts/atkt_check.cjs"
+    "atkt:check": "node scripts/atkt_check.cjs",
+    "sync": "node scripts/sync_safe.cjs"
   },
   "dependencies": {
     "@vercel/analytics": "^2.0.1",

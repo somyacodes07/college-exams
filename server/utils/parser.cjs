@@ -171,6 +171,27 @@ function parseMapping(csvText) {
 /**
  * Shortens and standardizes subject names for consistency.
  */
+/** "Classroom -39" -> "Classroom 39", "CR. 37" / "cr- 37" -> "CR-37". */
+function tidyRoomName(room) {
+  const r = String(room || '').replace(/\s+/g, ' ').trim();
+  if (!r || /^tbd$/i.test(r)) return r;
+  return r
+    .replace(/^cla?s+\s*r+o+m\s*(?:no\.?|number|#)?\s*[-:.]?\s*(?=\w)/i, 'Classroom ')
+    .replace(/^cr\b\s*[-.:]?\s*/i, 'CR-')
+    .replace(/^lab\b\s*[-.:]?\s*/i, 'Lab ')
+    .trim();
+}
+
+// Room typed at the end of a subject: "Java Programming - CR. 40"
+const SUBJECT_ROOM_RE = /\s*[-–—]\s*((?:CR|Lab|Room|Classroom)\b\.?\s*[-:.]?\s*\d+[A-Za-z]?)\s*$/i;
+
+/** Splits "Java Programming - CR. 40" into subject + room. */
+function splitSubjectRoom(subject) {
+  const m = String(subject || '').match(SUBJECT_ROOM_RE);
+  if (!m) return { subject, room: '' };
+  return { subject: subject.slice(0, m.index).trim(), room: tidyRoomName(m[1]) };
+}
+
 function cleanSubjectName(subject) {
   if (!subject) return '';
   const clean = subject.replace(/\s+/g, ' ').trim();
@@ -341,7 +362,7 @@ function parseTheory(csvText, students, markers = {}) {
                     date: currentDate,
                     subject,
                     time: currentTime,
-                    location: currentLocation || 'TBD',
+                    location: tidyRoomName(currentLocation) || 'TBD',
                     type: 'Theory',
                     ...extraData
                   });
@@ -362,7 +383,7 @@ function parseTheory(csvText, students, markers = {}) {
                     date: currentDate,
                     subject,
                     time: currentTime,
-                    location: currentLocation || 'TBD',
+                    location: tidyRoomName(currentLocation) || 'TBD',
                     type: 'Theory',
                     ...extraData
                   });
@@ -590,12 +611,15 @@ function parsePractical(csvText, students, markers = {}) {
         const baseLocation = venueMap.get(j) || 'TBD';
         const professor = headerInfo.professor || '';
         
-        let location = baseLocation;
+        // The room is sometimes typed into the subject header ("... - CR. 40")
+        const split = splitSubjectRoom(headerInfo.subject);
+        const roomFromSubject = split.room;
+        let location = tidyRoomName(baseLocation !== 'TBD' ? baseLocation : (roomFromSubject || baseLocation));
         if (professor) {
-          location = `${baseLocation} (${professor})`;
+          location = `${location} (${professor})`;
         }
 
-        const cleanSubj = cleanSubjectName(headerInfo.subject);
+        const cleanSubj = cleanSubjectName(split.subject);
         const normTime = normalizeTimeString(time);
 
         // Prevent duplicate practical exam entries (same subject and date)
@@ -829,6 +853,8 @@ async function parseCsvData(mappingCsv, theoryCsv, practicalCsv, options = {}) {
 
 module.exports = {
   tidyName,
+  tidyRoomName,
+  splitSubjectRoom,
   getCsvUrl,
   fetchCsvText,
   parseCsvData
