@@ -111,10 +111,13 @@ function parseMapping(csvText) {
   const lines = getLines(csvText);
   if (lines.length === 0) throw new Error('Mapping CSV file is empty');
 
-  // Auto-scan for header row (up to 5 lines)
-  let headerRowIdx = 0;
+  // Auto-scan for header row (up to 5 lines). A row holding a roll number is
+  // data, not a header, even if it has words like "Student 1" in it.
+  const looksLikeRoll = (c) => /^\s*\d{9,}\s*$/.test(c || '');
+  let headerRowIdx = -1;
   for (let i = 0; i < Math.min(lines.length, 5); i++) {
     const row = parseCsvLine(lines[i]);
+    if (row.some(looksLikeRoll)) continue;
     if (row.some(c => {
       const l = c.toLowerCase();
       return l.includes('roll') || l.includes('urn') || l.includes('name') || l.includes('student') || l.includes('id');
@@ -124,7 +127,7 @@ function parseMapping(csvText) {
     }
   }
 
-  const headers = parseCsvLine(lines[headerRowIdx]);
+  const headers = headerRowIdx === -1 ? [] : parseCsvLine(lines[headerRowIdx]);
   let rollColIdx = headers.findIndex(c => {
     const l = c.toLowerCase();
     return l.includes('roll') || l.includes('id') || l.includes('urn');
@@ -138,8 +141,33 @@ function parseMapping(csvText) {
     return l.includes('cohort');
   });
 
-  if (rollColIdx === -1) rollColIdx = 0;
-  if (nameColIdx === -1) nameColIdx = 1;
+  const dataRows = lines.slice(headerRowIdx + 1).map(parseCsvLine);
+  if (rollColIdx === -1) {
+    const width = Math.max(0, ...dataRows.slice(0, 50).map(r => r.length));
+    let best = 0;
+    for (let c = 0; c < width; c++) {
+      const hits = dataRows.slice(0, 50).filter(r => looksLikeRoll(r[c])).length;
+      if (hits > best) { best = hits; rollColIdx = c; }
+    }
+    if (rollColIdx === -1) rollColIdx = 0;
+  }
+
+  // Pick the column with the most real-looking names. Placeholder labels like
+  // "Student 12" or serial numbers lose to a column with actual names.
+  const nameScore = (c) => dataRows.slice(0, 50).filter(r => {
+    const v = (r[c] || '').trim();
+    return /[a-z]{2,}/i.test(v) && !/^student\s*\d+$/i.test(v) && !looksLikeRoll(v);
+  }).length;
+  if (nameColIdx === -1 || nameScore(nameColIdx) < dataRows.slice(0, 50).length / 2) {
+    const width = Math.max(0, ...dataRows.slice(0, 50).map(r => r.length));
+    let best = nameColIdx === -1 ? -1 : nameScore(nameColIdx);
+    for (let c = 0; c < width; c++) {
+      if (c === rollColIdx || c === cohortColIdx) continue;
+      const s = nameScore(c);
+      if (s > best) { best = s; nameColIdx = c; }
+    }
+    if (nameColIdx === -1) nameColIdx = 1;
+  }
 
   const students = new Map();
   for (let i = headerRowIdx + 1; i < lines.length; i++) {
@@ -765,9 +793,119 @@ function generateDynamicMapping(practicalCsv, batch) {
 }
 
 /**
+ * Specialization tracks. Only subjects that clearly belong to one track count,
+ * so common subjects like "AI Tools & Prompt Engineering" or "Machine Learning
+ * Fundamentals" never put a whole batch into a track.
+ */
+const TRACKS = [
+  { name: 'Cyber Security', re: /cyber|security|hacking|\bsoc\b|offensive|secure app/i },
+  { name: 'AI & Data Science', re: /data science|deep learning|neural network|mlops|model building|ai engineering|feature engin/i },
+  { name: 'IoT', re: /\biot\b|internet of things/i },
+];
+
+function trackOf(subject) {
+  const hits = TRACKS.filter(t => t.re.test(subject || ''));
+  return hits.length === 1 ? hits[0].name : '';
+}
+
+/**
+ * Gives each student a specialization when every track-specific practical they
+ * have points to the same track, then drops theory papers from other tracks
+ * (roll-number ranges in the theory sheet overlap between tracks).
+ */
+function applySpecializations(students) {
+  students.forEach(student => {
+    const tracks = new Set(student.practical.map(p => trackOf(p.subject)).filter(Boolean));
+    if (tracks.size === 1 && !student.specialization) student.specialization = [...tracks][0];
+    if (!student.specialization) return;
+    student.theory = student.theory.filter(t => {
+      const tr = trackOf(t.subject);
+      return !tr || tr === student.specialization;
+    });
+  });
+}
+
+/**
+ * Parses a group project-evaluation sheet (e.g. IoT): side-by-side blocks of
+ * Group No | Group Name | Sr | Roll Number | Student Name | Time Slots,
+ * with a title row above each block like "Andrew - 7th Dec'26".
+ * Returns true if the sheet had this layout.
+ */
+function parseProjectEvaluation(csvText, students, options = {}) {
+  const rows = getLines(csvText).map(parseCsvLine);
+  const headerIdx = rows.findIndex(r => r.some(c => /^group no/i.test(c.trim())) && r.some(c => /roll/i.test(c)));
+  if (headerIdx === -1) return false;
+
+  const header = rows[headerIdx];
+  const starts = header.map((c, i) => (/^group no/i.test(c.trim()) ? i : -1)).filter(i => i !== -1);
+  const titleRow = rows.slice(0, headerIdx).find(r => r.some(c => c.trim())) || [];
+  const subject = options.subject || 'IoT Project Evaluation';
+  const track = trackOf(subject) || options.specialization || '';
+
+  for (const s of starts) {
+    const title = (titleRow[s] || '').trim();
+    const [evaluator, date] = title.includes(' - ') || title.includes('- ')
+      ? title.split(/\s*-\s*/, 2)
+      : ['', title];
+    const at = (name) => {
+      const i = header.findIndex((c, idx) => idx >= s && idx < s + 7 && new RegExp(name, 'i').test(c));
+      return i;
+    };
+    const gNo = s, gName = at('group name'), rollC = at('roll'), nameC = at('student name');
+    const timeC = nameC + 1;
+    let group = '', groupName = '', time = '';
+
+    for (let r = headerIdx + 1; r < rows.length; r++) {
+      const row = rows[r];
+      if ((row[gNo] || '').trim()) { group = row[gNo].trim(); groupName = (row[gName] || '').trim(); }
+      if ((row[timeC] || '').trim()) time = normalizeTimeString(row[timeC]);
+      const roll = (row[rollC] || '').trim();
+      if (!/^\d{9,}$/.test(roll)) continue;
+
+      let student = students.get(roll);
+      if (!student) {
+        student = { rollNo: roll, name: tidyName(row[nameC]), cohort: '', theory: [], practical: [] };
+        students.set(roll, student);
+      }
+      if (track) student.specialization = track;
+      if (!student.practical.some(p => p.subject === subject && p.date === date)) {
+        student.practical.push({
+          date: (date || '').trim(),
+          subject,
+          time,
+          location: 'TBD',
+          type: 'Practical',
+          panel: [group, groupName].filter(Boolean).join(' · '),
+          professor: (evaluator || '').trim(),
+        });
+      }
+    }
+  }
+  return true;
+}
+
+/**
+ * Fetches one or more sheet tabs. A link field may hold several links
+ * separated by spaces, commas or new lines (e.g. the regular practical tab
+ * plus a specialization project-evaluation tab).
+ */
+async function fetchSheets(urlField) {
+  const urls = String(urlField || '').split(/[\s,]+/).filter(u => /^https?:\/\//i.test(u));
+  return Promise.all(urls.map(u => fetchCsvText(getCsvUrl(u))));
+}
+
+/**
  * Combines Mapping, Theory, and Practical CSV inputs into the student array.
+ * Theory and Practical may each be a single CSV string or an array of them.
  */
 async function parseCsvData(mappingCsv, theoryCsv, practicalCsv, options = {}) {
+  const theoryList = (Array.isArray(theoryCsv) ? theoryCsv : [theoryCsv]).filter(Boolean);
+  const practicalAll = (Array.isArray(practicalCsv) ? practicalCsv : [practicalCsv]).filter(Boolean);
+  const isProjectSheet = (csv) => /(^|\n|,)\s*group no\b/i.test(csv);
+  const projectList = practicalAll.filter(isProjectSheet);
+  const practicalList = practicalAll.filter(csv => !isProjectSheet(csv));
+  theoryCsv = theoryList[0] || '';
+  practicalCsv = practicalList[0] || '';
   let markers = {};
 
   if (options.useAi && mappingCsv && mappingCsv.trim().length > 0) {
@@ -811,12 +949,16 @@ async function parseCsvData(mappingCsv, theoryCsv, practicalCsv, options = {}) {
   console.log(`Parsed ${students.size} students for batch ${options.batch || '2025-29'}.`);
 
   // 2. Process Theory
-  parseTheory(theoryCsv, students, markers.theory || {});
+  theoryList.forEach(csv => parseTheory(csv, students, markers.theory || {}));
   console.log('Parsed Theory exams successfully.');
 
-  // 3. Process Practical
-  parsePractical(practicalCsv, students, markers.practical || {});
+  // 3. Process Practical (viva grids, then group project evaluations)
+  practicalList.forEach(csv => parsePractical(csv, students, markers.practical || {}));
+  projectList.forEach(csv => parseProjectEvaluation(csv, students));
   console.log('Parsed Practical exams successfully.');
+
+  // 4. Specializations (AI & DS / Cyber / IoT) and track-specific theory
+  applySpecializations(students);
 
   // Assign batch attribute to each student
   const batchName = options.batch || '2025-29';
@@ -831,5 +973,7 @@ module.exports = {
   tidyName,
   getCsvUrl,
   fetchCsvText,
+  fetchSheets,
+  trackOf,
   parseCsvData
 };

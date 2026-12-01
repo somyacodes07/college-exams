@@ -243,6 +243,7 @@ const ScheduleCard = ({ student }) => {
                             <dl className="flex flex-wrap gap-x-4 gap-y-1 text-[15px] lg:text-[17px]">
                                 {student.batch && (<div className="flex gap-2"><dt className="text-ink-faint">Batch</dt><dd className="tnum font-semibold">{student.batch}</dd></div>)}
                                 {student.cohort && (<div className="flex gap-2"><dt className="text-ink-faint">Cohort</dt><dd className="font-semibold">{student.cohort}</dd></div>)}
+                                {student.specialization && (<div className="flex gap-2"><dt className="text-ink-faint">Specialization</dt><dd className="font-semibold">{student.specialization}</dd></div>)}
                             </dl>
                         </div>
                         {student.rollPending && (

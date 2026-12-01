@@ -32,6 +32,10 @@ const StudentSchema = new mongoose.Schema({
     type: String,
     index: true
   },
+  specialization: {
+    type: String,
+    default: ''
+  },
   theory: [ExamSchema],
   practical: [ExamSchema]
 }, { timestamps: true, strict: false });
