@@ -8,7 +8,6 @@ import {
 import { copyText, toast } from '../utils/copy';
 import tutVideo from '../assets/tut.mp4';
 import AtktSection from './AtktSection';
-import { SheetSkeleton } from './ScheduleSkeleton';
 import { useAtkt } from '../hooks/useAtkt';
 import { KIND, ROW_GRID, ROW_TYPE, SECTION_TITLE, tabClass, countBadge } from './kind';
 import PrintButton from './PrintButton';
@@ -136,13 +135,14 @@ const ScheduleCard = ({ student }) => {
     const theoryExams = useMemo(() => sortExams(student?.theory || []), [student]);
     const practicalExams = useMemo(() => sortExams(student?.practical || []), [student]);
     const { exams: atktExams, status: atktStatus } = useAtkt(student?.rollNo);
-    // Students with ATKT see only their re-exams; their finished schedule is hidden
-    const hasAtkt = atktExams.length > 0;
+    // Everyone sees their regular schedule; ATKT re-exams are added below it
+    // while any re-exam date is still to come.
+    const hasAtkt = atktExams.some((e) => !isExamCompleted(e, now));
     const atktLoading = atktStatus === 'loading';
     const atktFailed = atktStatus === 'error';
 
     const next = useMemo(() => {
-        const pool = hasAtkt ? atktExams : [...theoryExams, ...practicalExams];
+        const pool = [...theoryExams, ...practicalExams, ...(hasAtkt ? atktExams : [])];
         return findNext(pool, now);
     }, [hasAtkt, atktExams, theoryExams, practicalExams, now]);
 
@@ -171,13 +171,11 @@ const ScheduleCard = ({ student }) => {
 
     const allRegular = [...theoryExams, ...practicalExams];
     const doneCount = allRegular.filter((e) => isExamCompleted(e, now)).length;
-    const canHideDone = !hasAtkt && doneCount > 0 && doneCount < allRegular.length;
+    const canHideDone = doneCount > 0 && doneCount < allRegular.length;
     const visible = (list) => (hideDone && canHideDone ? list.filter((e) => !isExamCompleted(e, now)) : list);
 
     const handleExport = () => {
-        const icsContent = generateICS(hasAtkt
-            ? { ...student, theory: [], practical: [], reexams: atktExams }
-            : student);
+        const icsContent = generateICS(hasAtkt ? { ...student, reexams: atktExams } : student);
         downloadICS(`${student.name.replace(/[^a-z0-9]+/gi, '_')}_Exams.ics`, icsContent);
         setCalendarDone(true);
         toast('Calendar file downloaded. Open it to add your exams.');
@@ -194,9 +192,9 @@ const ScheduleCard = ({ student }) => {
     };
 
     const nextLine = (() => {
-        if (atktLoading) return null;
         if (!next) {
-            const total = hasAtkt ? atktExams.length : allRegular.length;
+            if (atktLoading) return null;
+            const total = allRegular.length + (hasAtkt ? atktExams.length : 0);
             return <span className="text-ink-soft">{total > 0 ? 'All your exam dates have passed.' : 'No exams scheduled yet.'}</span>;
         }
         const { weekday, day } = dateParts(next.exam);
@@ -282,15 +280,7 @@ const ScheduleCard = ({ student }) => {
                 </p>
             )}
 
-            {atktLoading ? (
-                <div className="grid lg:grid-cols-2 gap-4 sm:gap-5">
-                    <SheetSkeleton />
-                    <SheetSkeleton className="hidden lg:block" />
-                </div>
-            ) : hasAtkt ? (
-                <AtktSection exams={atktExams} nextExam={next?.exam} now={now} />
-            ) : (
-                <>
+            <>
                     <div className="flex items-end justify-between gap-3 border-b border-rule lg:border-b-0 print:hidden">
                         {/* Tabs on phones; both sheets side by side from lg */}
                         <div className="lg:hidden flex" role="tablist" aria-label="Exam type">
@@ -351,8 +341,9 @@ const ScheduleCard = ({ student }) => {
                             className={activeTab === 'theory' ? 'hidden lg:block print:block' : ''}
                         />
                     </div>
-                </>
-            )}
+            </>
+
+            {hasAtkt && <AtktSection exams={atktExams} nextExam={next?.exam} now={now} />}
 
             {/* Calendar help: one quiet line, details on demand */}
             <section className="print:hidden">
