@@ -385,7 +385,7 @@ app.get('/api/students/count', async (req, res) => {
 // ============================================================
 
 // Import helper parser utilities
-const { getCsvUrl, fetchCsvText, parseCsvData } = require('./utils/parser.cjs');
+const { getCsvUrl, fetchCsvText, fetchSheets, parseCsvData } = require('./utils/parser.cjs');
 
 const CONFIG_PATH = path.join(__dirname, 'config.json');
 const DEFAULT_BATCHES = ['2023-27', '2024-28', '2025-29', '2026-30'];
@@ -560,14 +560,12 @@ app.post('/api/students/sync-sheets', authenticateToken, async (req, res) => {
 
     // Convert to exportable URLs
     const mappingExport = mappingUrl ? getCsvUrl(mappingUrl) : '';
-    const theoryExport = getCsvUrl(theoryUrl);
-    const practicalExport = getCsvUrl(practicalUrl);
 
     console.log(`Fetching Google Sheets CSV data for batch ${batch}...`);
     const [mappingCsv, theoryCsv, practicalCsv] = await Promise.all([
       mappingExport ? fetchCsvText(mappingExport) : Promise.resolve(''),
-      fetchCsvText(theoryExport),
-      fetchCsvText(practicalExport)
+      fetchSheets(theoryUrl),
+      fetchSheets(practicalUrl)
     ]);
 
     // Use environment variable key if not passed from UI
@@ -662,14 +660,12 @@ app.post('/api/students/sync-all-sheets', authenticateToken, async (req, res) =>
 
       try {
         const mappingExport = urls.mappingUrl ? getCsvUrl(urls.mappingUrl) : '';
-        const theoryExport = getCsvUrl(urls.theoryUrl);
-        const practicalExport = getCsvUrl(urls.practicalUrl);
 
         console.log(`[Sync All] Fetching data for batch ${batch}...`);
         const [mappingCsv, theoryCsv, practicalCsv] = await Promise.all([
           mappingExport ? fetchCsvText(mappingExport) : Promise.resolve(''),
-          fetchCsvText(theoryExport),
-          fetchCsvText(practicalExport)
+          fetchSheets(urls.theoryUrl),
+          fetchSheets(urls.practicalUrl)
         ]);
 
         const finalApiKey = process.env.GROQ_API_KEY;

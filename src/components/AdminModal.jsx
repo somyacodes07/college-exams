@@ -575,11 +575,11 @@ const AdminModal = ({ isOpen, onClose, onSyncSuccess }) => {
                           </div>
 
                           <div className="flex flex-col gap-1">
-                            <label className="text-[10px] font-bold text-ink-soft">Practical Schedule Sheet URL</label>
+                            <label className="text-[10px] font-bold text-ink-soft">Practical Schedule Sheet URL(s)</label>
                             <input
-                              type="url"
+                              type="text"
                               required
-                              placeholder="https://docs.google.com/spreadsheets/d/..."
+                              placeholder="Practical tab link (add an IoT/project tab link after a space)"
                               value={sheetUrls[selectedBatch]?.practical || ''}
                               onChange={(e) => setSheetUrls(prev => ({
                                 ...prev,
