@@ -884,6 +884,141 @@ function parseProjectEvaluation(csvText, students, options = {}) {
   return true;
 }
 
+/** Roll number + name pairs listed in a group project-evaluation sheet. */
+function readProjectRoster(csvText) {
+  const rows = getLines(csvText).map(parseCsvLine);
+  const headerIdx = rows.findIndex(r => r.some(c => /^group no/i.test(c.trim())) && r.some(c => /roll/i.test(c)));
+  if (headerIdx === -1) return [];
+  const header = rows[headerIdx];
+  const roster = [];
+  header.forEach((c, i) => {
+    if (!/roll/i.test(c)) return;
+    const nameC = header.findIndex((h, j) => j > i && j <= i + 2 && /name/i.test(h));
+    if (nameC === -1) return;
+    for (let r = headerIdx + 1; r < rows.length; r++) {
+      const roll = (rows[r][i] || '').trim();
+      const name = (rows[r][nameC] || '').trim();
+      if (/^\d{9,}$/.test(roll) && name) roster.push({ roll, name });
+    }
+  });
+  return roster;
+}
+
+function editRatio(a, b) {
+  if (a === b) return 1;
+  const d = Array.from({ length: a.length + 1 }, (_, i) => [i]);
+  for (let j = 1; j <= b.length; j++) d[0][j] = j;
+  for (let i = 1; i <= a.length; i++) {
+    for (let j = 1; j <= b.length; j++) {
+      d[i][j] = Math.min(d[i - 1][j] + 1, d[i][j - 1] + 1, d[i - 1][j - 1] + (a[i - 1] === b[j - 1] ? 0 : 1));
+    }
+  }
+  return 1 - d[a.length][b.length] / Math.max(a.length, b.length);
+}
+
+/**
+ * 0..1 similarity between two spellings of one person's name. The first
+ * names must agree (allowing typos or a joined surname), then the score is
+ * the share of the shorter name's words found in the longer one.
+ */
+function nameSimilarity(x, y) {
+  const toks = (n) => normalizeName(n).split(/[^a-z]+/).filter(t => t.length > 0);
+  let a = toks(x), b = toks(y);
+  if (!a.length || !b.length) return 0;
+  if (a.length > b.length) [a, b] = [b, a];
+  const same = (s, t) => s === t || (s.length >= 4 && t.length >= 4 && editRatio(s, t) >= 0.75);
+  const joined = (s, i, arr) => i + 1 < arr.length && s === arr[i] + arr[i + 1];
+
+  const firstOk = same(a[0], b[0]) || b[0].startsWith(a[0]) && a[0].length >= 4 || joined(b[0], 0, a) || joined(a[0], 0, b);
+  if (!firstOk) return 0;
+  let hits = 0;
+  for (let i = 0; i < a.length; i++) {
+    const t = a[i];
+    if (i + 1 < a.length && b.includes(t + a[i + 1])) { hits += 2; i++; continue; }
+    if (b.some((u) => same(t, u) || (t.length >= 4 && u.startsWith(t)) || (u.length >= 4 && t.startsWith(u)))) hits++;
+    else if (t.length === 1 && b.some(u => u[0] === t)) hits += 0.5;
+  }
+  return Math.min(1, hits / a.length);
+}
+
+/** "BALJEETKAUR RANJEET SINGH" ->"Baljeetkaur Ranjeet Singh" (all-caps names only). */
+function titleCaseIfShouting(name) {
+  const clean = tidyName(name);
+  if (clean !== clean.toUpperCase()) return clean;
+  return clean.toLowerCase().replace(/(^|[\s.'-])([a-z])/g, (m, p, ch) => p + ch.toUpperCase());
+}
+
+/**
+ * Official roll numbers win: when a sheet lists real roll numbers next to
+ * names (project evaluations), students matched by name are moved to their
+ * real roll number. Fixes batches whose stored roll numbers were guessed.
+ * Returns how many students were corrected.
+ */
+function reconcileRolls(students, roster) {
+  if (roster.length === 0) return 0;
+  const rosterRolls = new Set(roster.map(r => r.roll));
+  const fixed = new Map();
+  let moved = 0;
+
+  const claim = (roll, match) => {
+    students.delete(match.rollNo);
+    if (match.rollNo !== roll) moved++;
+    fixed.set(roll, { ...match, rollNo: roll });
+  };
+
+  // Pass 1: exact / standard name matching
+  const pending = [];
+  for (const { roll, name } of roster) {
+    if (fixed.has(roll) || pending.some(p => p.roll === roll)) continue;
+    const exact = students.get(roll);
+    const match = exact && findMatchingStudent(name, new Map([[roll, exact]]))
+      ? exact
+      : findMatchingStudent(name, students);
+    if (match) claim(roll, match);
+    else pending.push({ roll, name });
+  }
+
+  // Pass 2: spelling variants ("Baljeet Kaur" ~ "Baljeetkaur ... Matharu",
+  // "Neha" ~ "Neha Pawar", "Adharsh Yogedra" ~ "Adarsh Yogendra").
+  // A pair is used only when it is the single best option for both sides.
+  const pairs = [];
+  for (const p of pending) {
+    for (const s of students.values()) {
+      const score = nameSimilarity(p.name, s.name);
+      if (score >= 0.66) pairs.push({ p, s, score });
+    }
+  }
+  const unique = (x) => !pairs.some(o => o !== x && o.score === x.score && (o.p === x.p || o.s === x.s));
+  pairs.sort((a, b) => b.score - a.score);
+  const usedP = new Set();
+  const usedS = new Set();
+  for (const x of pairs) {
+    if (usedP.has(x.p) || usedS.has(x.s) || !unique(x)) continue;
+    usedP.add(x.p); usedS.add(x.s);
+    claim(x.p.roll, x.s);
+  }
+
+  for (const p of pending) {
+    if (usedP.has(p)) continue;
+    fixed.set(p.roll, { rollNo: p.roll, name: titleCaseIfShouting(p.name), cohort: '', theory: [], practical: [] });
+    moved++;
+  }
+
+  // Students not in the roster keep their roll number unless a listed
+  // student now owns it; those are parked until the college list confirms them.
+  for (const s of students.values()) {
+    if (rosterRolls.has(s.rollNo)) {
+      const parked = `EXT-${s.name.replace(/[^a-zA-Z0-9]/g, '').toUpperCase()}`;
+      fixed.set(parked, { ...s, rollNo: parked });
+    } else {
+      fixed.set(s.rollNo, s);
+    }
+  }
+  students.clear();
+  fixed.forEach((v, k) => students.set(k, v));
+  return moved;
+}
+
 /**
  * Fetches one or more sheet tabs. A link field may hold several links
  * separated by spaces, commas or new lines (e.g. the regular practical tab
@@ -946,6 +1081,8 @@ async function parseCsvData(mappingCsv, theoryCsv, practicalCsv, options = {}) {
   } else {
     students = parseMapping(mappingCsv);
   }
+  const corrected = reconcileRolls(students, projectList.flatMap(readProjectRoster));
+  if (corrected) console.log(`Corrected ${corrected} roll numbers from the project-evaluation sheet.`);
   console.log(`Parsed ${students.size} students for batch ${options.batch || '2025-29'}.`);
 
   // 2. Process Theory
