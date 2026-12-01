@@ -310,7 +310,7 @@ app.use(connectDB);
 // Get search index of all students (lightweight)
 app.get('/api/students/search-index', async (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=60');
     const students = await Student.find({}, 'name rollNo batch cohort officialRollNo rollPending').lean();
     res.json(students);
   } catch (error) {
@@ -331,7 +331,7 @@ app.get('/api/students/search', async (req, res) => {
     // Escape regex special characters
     const escapedQuery = searchQuery.replace(/[-\/\\^$*+?.()|[\]{}]/g, '\\$&');
 
-    res.setHeader('Cache-Control', 'public, max-age=60, s-maxage=300, stale-while-revalidate=3600');
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=60');
     const students = await Student.find({
       $or: [
         { name: { $regex: escapedQuery, $options: 'i' } },
@@ -355,7 +355,7 @@ app.get('/api/students/roll/:rollNo', async (req, res) => {
       return res.status(400).json({ error: 'Roll number must be a valid string' });
     }
 
-    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=60');
     const student = await Student.findOne({ rollNo: String(rollNo) }).lean();
     if (!student) {
       return res.status(404).json({ error: 'Student not found' });
@@ -371,7 +371,7 @@ app.get('/api/students/roll/:rollNo', async (req, res) => {
 // Get student count
 app.get('/api/students/count', async (req, res) => {
   try {
-    res.setHeader('Cache-Control', 'public, max-age=300, s-maxage=600, stale-while-revalidate=86400');
+    res.setHeader('Cache-Control', 'public, max-age=0, s-maxage=60, stale-while-revalidate=60');
     const count = await Student.countDocuments();
     res.json({ count });
   } catch (error) {
